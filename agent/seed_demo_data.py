@@ -107,6 +107,10 @@ def seed_events_and_orders(
                             tzinfo=timezone.utc
                         )
 
+                        # ✅ Step A: Bias iOS sessions into the incident window so the dip is obvious
+                        if platform == "ios" and random.random() < 0.55:
+                            base_ts = base_ts.replace(hour=random.choice([15, 16, 17]))
+
                         # funnel probabilities (tuned to generate enough events/orders)
                         p_view = 0.85
                         p_cart = 0.40
@@ -120,24 +124,32 @@ def seed_events_and_orders(
                         # view_product
                         if random.random() < p_view:
                             ts_view = ts_open + timedelta(minutes=random.randint(1, 15))
-                            event_rows.append((str(uuid.uuid4()), user_id, "view_product", ts_view, platform, '{"source":"home"}'))
+                            event_rows.append(
+                                (str(uuid.uuid4()), user_id, "view_product", ts_view, platform, '{"source":"home"}')
+                            )
 
                             # add_to_cart
                             if random.random() < p_cart:
                                 ts_cart = ts_view + timedelta(minutes=random.randint(1, 10))
-                                event_rows.append((str(uuid.uuid4()), user_id, "add_to_cart", ts_cart, platform, '{"cart_size":1}'))
+                                event_rows.append(
+                                    (str(uuid.uuid4()), user_id, "add_to_cart", ts_cart, platform, '{"cart_size":1}')
+                                )
 
                                 # checkout_start (incident removes these for iOS in window)
                                 if random.random() < p_checkout:
                                     ts_checkout = ts_cart + timedelta(minutes=random.randint(1, 8))
 
                                     if not is_incident_window(ts_checkout, platform):
-                                        event_rows.append((str(uuid.uuid4()), user_id, "checkout_start", ts_checkout, platform, '{"step":"shipping"}'))
+                                        event_rows.append(
+                                            (str(uuid.uuid4()), user_id, "checkout_start", ts_checkout, platform, '{"step":"shipping"}')
+                                        )
 
                                         # purchase (only if checkout_start logged)
                                         if random.random() < p_purchase:
                                             ts_purchase = ts_checkout + timedelta(minutes=random.randint(1, 6))
-                                            event_rows.append((str(uuid.uuid4()), user_id, "purchase", ts_purchase, platform, '{"payment":"card"}'))
+                                            event_rows.append(
+                                                (str(uuid.uuid4()), user_id, "purchase", ts_purchase, platform, '{"payment":"card"}')
+                                            )
 
                                             total = round(random.uniform(20, 200), 2)
                                             order_rows.append((user_id, ts_purchase, "completed", total, "USD"))
