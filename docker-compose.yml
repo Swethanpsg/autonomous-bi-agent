@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: abi-postgres
+    environment:
+      POSTGRES_USER: abi
+      POSTGRES_PASSWORD: abi
+      POSTGRES_DB: abi
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata_abi:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U abi -d abi"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata_abi:
