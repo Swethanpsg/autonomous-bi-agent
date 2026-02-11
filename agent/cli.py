@@ -3,6 +3,7 @@ import sys
 
 from agent.db import health_check
 from agent.tools_db import describe_table, list_tables, run_sql_select, sample_rows
+from agent.investigate import investigate_ios_checkout_drop
 
 
 def _print(obj):
@@ -10,6 +11,7 @@ def _print(obj):
 
 
 def main():
+
     if len(sys.argv) < 2:
         print(
             "Usage:\n"
@@ -20,7 +22,6 @@ def main():
             "  python -m agent.cli sql \"<SELECT ...>\""
         )
         return 1
-
     cmd = sys.argv[1]
 
     if cmd == "health":
@@ -50,6 +51,12 @@ def main():
         res = run_sql_select(q)
         _print(res.__dict__)
         return 0 if res.ok else 1
+
+    if cmd == "investigate":
+        res = investigate_ios_checkout_drop()
+        _print(res)
+        return 0 if res.get("ok") else 1
+
 
     print(f"Unknown command: {cmd}")
     return 1
