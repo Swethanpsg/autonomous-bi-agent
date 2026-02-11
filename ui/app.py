@@ -102,49 +102,56 @@ if mode == "Investigate Incident (Demo)":
 # ---------- Mode: Daily Brief ----------
 if mode == "Daily Brief (Metrics Pack)":
     st.subheader("Daily Brief (auto-generated metrics you’d normally check in dashboards)")
+    st.markdown("### 🚨 Top anomalies (yesterday, UTC)")
+
+    q_top_anoms = """
+    SELECT
+      hr_utc,
+      platform,
+      checkout_start,
+      ROUND(checkout_start_baseline::numeric, 2) AS baseline,
+      checkout_start_pct_change,
+      severity
+    FROM analytics.anomalies_hourly
+    WHERE hr_utc::date = (now() AT TIME ZONE 'utc')::date - 1
+      AND checkout_start_baseline IS NOT NULL
+    ORDER BY
+      CASE severity WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END DESC,
+      checkout_start_pct_change ASC
+    LIMIT 15;
+    """
+
+    df_anoms = run_query("top anomalies", q_top_anoms)
+    if df_anoms is not None and not df_anoms.empty:
+        st.dataframe(df_anoms, use_container_width=True)
+    else:
+        st.info("No anomalies found for yesterday.")
 
     col1, col2, col3 = st.columns(3)
 
     q_revenue = """
-    SELECT
-      (order_ts AT TIME ZONE 'utc')::date AS dt_utc,
-      COUNT(*) AS orders,
-      ROUND(SUM(total_amount)::numeric, 2) AS revenue
-    FROM app.orders
-    WHERE status='completed'
-      AND (order_ts AT TIME ZONE 'utc')::date >= (now() AT TIME ZONE 'utc')::date - 7
-    GROUP BY 1
-    ORDER BY 1;
+    SELECT *
+    FROM analytics.revenue_daily
+    WHERE dt_utc >= (now() AT TIME ZONE 'utc')::date - 7
+    ORDER BY dt_utc;
     """
+
 
     q_dau = """
-    SELECT
-      (event_ts AT TIME ZONE 'utc')::date AS dt_utc,
-      COUNT(DISTINCT user_id) AS dau
-    FROM app.events
-    WHERE (event_ts AT TIME ZONE 'utc')::date >= (now() AT TIME ZONE 'utc')::date - 7
-    GROUP BY 1
-    ORDER BY 1;
+    SELECT *
+    FROM analytics.dau_daily
+    WHERE dt_utc >= (now() AT TIME ZONE 'utc')::date - 7
+    ORDER BY dt_utc;
     """
 
+
     q_funnel = """
-    WITH daily AS (
-      SELECT
-        (event_ts AT TIME ZONE 'utc')::date AS dt_utc,
-        platform,
-        COUNT(*) FILTER (WHERE event_name='app_open') AS app_open,
-        COUNT(*) FILTER (WHERE event_name='view_product') AS view_product,
-        COUNT(*) FILTER (WHERE event_name='add_to_cart') AS add_to_cart,
-        COUNT(*) FILTER (WHERE event_name='checkout_start') AS checkout_start,
-        COUNT(*) FILTER (WHERE event_name='purchase') AS purchase
-      FROM app.events
-      WHERE (event_ts AT TIME ZONE 'utc')::date = (now() AT TIME ZONE 'utc')::date - 1
-      GROUP BY 1,2
-    )
     SELECT *
-    FROM daily
+    FROM analytics.funnel_daily
+    WHERE dt_utc = (now() AT TIME ZONE 'utc')::date - 1
     ORDER BY platform;
     """
+
 
     if st.button("Generate brief", type="primary"):
         st.session_state["brief_rev"] = run_query("revenue", q_revenue)
