@@ -4,12 +4,16 @@ import os
 # Add project root to Python path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import json
 import pandas as pd
 import streamlit as st
 
 from agent.investigate import investigate_ios_checkout_drop
 from agent.tools_db import run_sql_select
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]          # project root
+INCIDENT_PATH = ROOT / "out" / "last_incident.json" # <— stable path
 
 st.set_page_config(page_title="Autonomous BI Agent", layout="wide")
 
@@ -22,8 +26,7 @@ def run_query(title: str, sql: str):
     if not res.ok:
         st.error(f"{title} failed: {res.error}")
         return None
-    df = pd.DataFrame(res.data)
-    return df
+    return pd.DataFrame(res.data)
 
 def show_sql(sql: str):
     st.code(sql.strip(), language="sql")
@@ -64,7 +67,7 @@ if mode == "Investigate Incident (Demo)":
                 df = pd.DataFrame(ev["rows"])
                 st.dataframe(df, use_container_width=True)
 
-        # Add a visual chart (hourly checkout_start vs purchase)
+        # Visual chart (hourly checkout_start vs purchase)
         st.markdown("## Chart: iOS funnel signals by hour (UTC) — yesterday")
 
         q = """
@@ -102,6 +105,8 @@ if mode == "Investigate Incident (Demo)":
 # ---------- Mode: Daily Brief ----------
 if mode == "Daily Brief (Metrics Pack)":
     st.subheader("Daily Brief (auto-generated metrics you’d normally check in dashboards)")
+
+    # --- Top anomalies ---
     st.markdown("### 🚨 Top anomalies (yesterday, UTC)")
 
     q_top_anoms = """
@@ -111,31 +116,35 @@ if mode == "Daily Brief (Metrics Pack)":
       checkout_start,
       ROUND(checkout_start_baseline::numeric, 2) AS baseline,
       checkout_start_pct_change,
-      severity
-    FROM analytics.anomalies_hourly
+      impact_score,
+      severity_v2
+    FROM analytics.anomalies_hourly_scored
     WHERE hr_utc::date = (now() AT TIME ZONE 'utc')::date - 1
       AND checkout_start_baseline IS NOT NULL
-    ORDER BY
-      CASE severity WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END DESC,
-      checkout_start_pct_change ASC
-    LIMIT 15;
+    ORDER BY impact_score DESC NULLS LAST
     """
 
     df_anoms = run_query("top anomalies", q_top_anoms)
     if df_anoms is not None and not df_anoms.empty:
+        df_anoms = df_anoms.rename(columns={
+            "checkout_start_pct_change": "pct_change",
+            "severity_v2": "severity"
+        })
         st.dataframe(df_anoms, use_container_width=True)
     else:
         st.info("No anomalies found for yesterday.")
 
+    st.markdown("---")
+
     col1, col2, col3 = st.columns(3)
 
+    # --- Queries ---
     q_revenue = """
     SELECT *
     FROM analytics.revenue_daily
     WHERE dt_utc >= (now() AT TIME ZONE 'utc')::date - 7
     ORDER BY dt_utc;
     """
-
 
     q_dau = """
     SELECT *
@@ -144,14 +153,12 @@ if mode == "Daily Brief (Metrics Pack)":
     ORDER BY dt_utc;
     """
 
-
     q_funnel = """
     SELECT *
     FROM analytics.funnel_daily
     WHERE dt_utc = (now() AT TIME ZONE 'utc')::date - 1
     ORDER BY platform;
     """
-
 
     if st.button("Generate brief", type="primary"):
         st.session_state["brief_rev"] = run_query("revenue", q_revenue)
@@ -162,7 +169,7 @@ if mode == "Daily Brief (Metrics Pack)":
     df_dau = st.session_state.get("brief_dau")
     df_fun = st.session_state.get("brief_funnel")
 
-    if df_rev is not None:
+    if df_rev is not None and not df_rev.empty:
         with col1:
             st.markdown("### Orders & Revenue (last 7 days)")
             st.dataframe(df_rev, use_container_width=True)
@@ -171,7 +178,7 @@ if mode == "Daily Brief (Metrics Pack)":
             tmp = tmp.set_index("dt_utc")
             st.line_chart(tmp[["orders", "revenue"]], height=240)
 
-    if df_dau is not None:
+    if df_dau is not None and not df_dau.empty:
         with col2:
             st.markdown("### DAU (last 7 days)")
             st.dataframe(df_dau, use_container_width=True)
@@ -180,13 +187,15 @@ if mode == "Daily Brief (Metrics Pack)":
             tmp = tmp.set_index("dt_utc")
             st.line_chart(tmp[["dau"]], height=240)
 
-    if df_fun is not None:
+    if df_fun is not None and not df_fun.empty:
         with col3:
             st.markdown("### Funnel (yesterday by platform)")
             st.dataframe(df_fun, use_container_width=True)
 
     st.markdown("---")
     st.markdown("### SQL (for credibility)")
+    with st.expander("Top Anomalies SQL"):
+        show_sql(q_top_anoms)
     with st.expander("Revenue SQL"):
         show_sql(q_revenue)
     with st.expander("DAU SQL"):

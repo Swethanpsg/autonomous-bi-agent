@@ -69,19 +69,43 @@ def seed_events_and_orders(
     - app.events: funnel-ish behavior
     - app.orders + app.order_items when purchase happens
 
-    Includes an incident:
-    - iOS checkout_start events drop for a 3-hour window yesterday (15–17 UTC).
-    """
-    incident_day = (_now_utc() - timedelta(days=1)).date()
-    incident_start_hour = 15  # UTC
-    incident_end_hour = 18    # UTC (15,16,17)
+    Includes 2 demo "incidents":
 
-    def is_incident_window(ts: datetime, platform: str) -> bool:
+    Incident A (drop):
+    - iOS checkout_start events missing for a 3-hour window yesterday (15–17 UTC).
+
+    Incident B (timestamp skew):
+    - iOS checkout_start events have bad FUTURE event_ts for 1 hour yesterday (17:00 UTC),
+      while received_ts is normal. This simulates client clock/SDK timestamp bug.
+    """
+
+    incident_day = (_now_utc() - timedelta(days=1)).date()
+
+    # Incident A: missing checkout_start 15–17 UTC
+    drop_start_hour = 15
+    drop_end_hour = 18  # 15,16,17
+
+    # Incident B: timestamp skew at 17:00 UTC only
+    skew_hour = 17
+    skew_future_hours = 16  # push event_ts into the future by ~16h
+
+    def is_drop_window(ts_utc: datetime, platform: str) -> bool:
         return (
             platform == "ios"
-            and ts.date() == incident_day
-            and incident_start_hour <= ts.hour < incident_end_hour
+            and ts_utc.date() == incident_day
+            and drop_start_hour <= ts_utc.hour < drop_end_hour
         )
+
+    def is_skew_hour(ts_utc: datetime, platform: str) -> bool:
+        return (
+            platform == "ios"
+            and ts_utc.date() == incident_day
+            and ts_utc.hour == skew_hour
+        )
+
+    def make_received_ts(event_ts: datetime) -> datetime:
+        # realistic ingestion delay (1–180 seconds)
+        return event_ts + timedelta(seconds=random.randint(1, 180))
 
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -90,75 +114,132 @@ def seed_events_and_orders(
             order_item_rows = []
 
             for user_id in user_ids:
-                # Keep a stable platform per user to make analysis realistic
+                # stable platform per user
                 platform = random.choice(PLATFORMS)
 
                 for d in range(days):
                     day = (_now_utc() - timedelta(days=d)).date()
 
-                    # create multiple "sessions" per day
                     n_events = random.randint(*events_per_user_per_day)
                     sessions = max(1, n_events // 6)
 
                     for _ in range(sessions):
                         base_ts = datetime(
-                            day.year, day.month, day.day,
-                            random.randint(0, 23), random.randint(0, 59),
-                            tzinfo=timezone.utc
+                            day.year,
+                            day.month,
+                            day.day,
+                            random.randint(0, 23),
+                            random.randint(0, 59),
+                            tzinfo=timezone.utc,
                         )
 
-                        # ✅ Step A: Bias iOS sessions into the incident window so the dip is obvious
-                        if platform == "ios" and random.random() < 0.55:
-                            base_ts = base_ts.replace(hour=random.choice([15, 16, 17]))
-
-                        # funnel probabilities (tuned to generate enough events/orders)
+                        # funnel probabilities
                         p_view = 0.85
                         p_cart = 0.40
                         p_checkout = 0.22
                         p_purchase = 0.25  # conditional on checkout_start being logged
 
-                        # app_open always
+                        # app_open
                         ts_open = base_ts
-                        event_rows.append((str(uuid.uuid4()), user_id, "app_open", ts_open, platform, "{}"))
+                        event_rows.append(
+                            (
+                                str(uuid.uuid4()),
+                                user_id,
+                                "app_open",
+                                ts_open,
+                                make_received_ts(ts_open),
+                                platform,
+                                "{}",
+                            )
+                        )
 
                         # view_product
                         if random.random() < p_view:
                             ts_view = ts_open + timedelta(minutes=random.randint(1, 15))
                             event_rows.append(
-                                (str(uuid.uuid4()), user_id, "view_product", ts_view, platform, '{"source":"home"}')
+                                (
+                                    str(uuid.uuid4()),
+                                    user_id,
+                                    "view_product",
+                                    ts_view,
+                                    make_received_ts(ts_view),
+                                    platform,
+                                    '{"source":"home"}',
+                                )
                             )
 
                             # add_to_cart
                             if random.random() < p_cart:
                                 ts_cart = ts_view + timedelta(minutes=random.randint(1, 10))
                                 event_rows.append(
-                                    (str(uuid.uuid4()), user_id, "add_to_cart", ts_cart, platform, '{"cart_size":1}')
+                                    (
+                                        str(uuid.uuid4()),
+                                        user_id,
+                                        "add_to_cart",
+                                        ts_cart,
+                                        make_received_ts(ts_cart),
+                                        platform,
+                                        '{"cart_size":1}',
+                                    )
                                 )
 
-                                # checkout_start (incident removes these for iOS in window)
+                                # checkout_start
                                 if random.random() < p_checkout:
                                     ts_checkout = ts_cart + timedelta(minutes=random.randint(1, 8))
 
-                                    if not is_incident_window(ts_checkout, platform):
-                                        event_rows.append(
-                                            (str(uuid.uuid4()), user_id, "checkout_start", ts_checkout, platform, '{"step":"shipping"}')
-                                        )
+                                    # Incident A: drop checkout_start events in window
+                                    if not is_drop_window(ts_checkout, platform):
+                                        # Incident B: timestamp skew for iOS at 17:00 UTC
+                                        if is_skew_hour(ts_checkout, platform):
+                                            bad_event_ts = ts_checkout + timedelta(hours=skew_future_hours)
+                                            recv_ts = make_received_ts(ts_checkout)  # received is "normal"
+                                            event_rows.append(
+                                                (
+                                                    str(uuid.uuid4()),
+                                                    user_id,
+                                                    "checkout_start",
+                                                    bad_event_ts,
+                                                    recv_ts,
+                                                    platform,
+                                                    '{"step":"shipping","note":"skewed_event_ts_demo"}',
+                                                )
+                                            )
+                                        else:
+                                            event_rows.append(
+                                                (
+                                                    str(uuid.uuid4()),
+                                                    user_id,
+                                                    "checkout_start",
+                                                    ts_checkout,
+                                                    make_received_ts(ts_checkout),
+                                                    platform,
+                                                    '{"step":"shipping"}',
+                                                )
+                                            )
 
                                         # purchase (only if checkout_start logged)
                                         if random.random() < p_purchase:
                                             ts_purchase = ts_checkout + timedelta(minutes=random.randint(1, 6))
                                             event_rows.append(
-                                                (str(uuid.uuid4()), user_id, "purchase", ts_purchase, platform, '{"payment":"card"}')
+                                                (
+                                                    str(uuid.uuid4()),
+                                                    user_id,
+                                                    "purchase",
+                                                    ts_purchase,
+                                                    make_received_ts(ts_purchase),
+                                                    platform,
+                                                    '{"payment":"card"}',
+                                                )
                                             )
 
                                             total = round(random.uniform(20, 200), 2)
                                             order_rows.append((user_id, ts_purchase, "completed", total, "USD"))
 
-            # Insert events
+            # Insert events (NOW includes received_ts)
             execute_values(
                 cur,
                 """
-                INSERT INTO app.events(event_id, user_id, event_name, event_ts, platform, properties)
+                INSERT INTO app.events(event_id, user_id, event_name, event_ts, received_ts, platform, properties)
                 VALUES %s
                 """,
                 event_rows,
@@ -210,8 +291,7 @@ if __name__ == "__main__":
     user_ids = seed_users(n_users=1000)
     print(f"Seeded users: {len(user_ids)}")
 
-    print("Users passed to event seeding:", len(user_ids))
-    print("Seeding events + orders (with incident)...")
+    print("Seeding events + orders (with incidents)...")
     seed_events_and_orders(user_ids=user_ids, days=14)
 
     print("Done.")

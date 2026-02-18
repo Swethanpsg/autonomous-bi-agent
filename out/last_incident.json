@@ -1,0 +1,88 @@
+{
+  "ok": true,
+  "model": "gpt-5-mini",
+  "result": {
+    "summary": "An isolated, high relative spike in checkout_start on iOS at 2026-02-17 05:00:00 UTC (10 events vs 3.83 7d average). Spike accompanied by higher purchases in the same hour, low duplicates, no future timestamp skew, and only modest ingestion lag. Top users are mostly unique.",
+    "classification": "real_business_spike",
+    "confidence": "high",
+    "why": [
+      "iOS checkout_start count was 10 versus 7d average 3.83 and baseline p50 5, a 204 percent increase versus expected",
+      "Cross-platform comparison shows the spike is concentrated on iOS (ios=10, android=4, web=1), pointing to a real platform-specific event",
+      "Duplicates ratio is near 1.11 (10 events, 9 distinct users), so duplicate logging is minimal and does not explain the magnitude",
+      "No future timestamp skew detected (future_ts_events=0), reducing likelihood of timestamping/ingestion artifact",
+      "Median receive lag ~83s and p90 ~110s is modest and insufficient to explain a 3x count increase at that hour",
+      "Nearby hours show much lower counts (trend: 02:00=1, 03:00=1, 04:00=4, 05:00=10, 06:00=2), indicating an isolated spike rather than a protracted ingestion issue",
+      "Purchase count in the same hour is 5 which is above the 7d average purchase 1.75, consistent with a real conversion increase"
+    ],
+    "evidence": [
+      {
+        "check": "top_anomaly_yesterday",
+        "result": "hr_utc=2026-02-17 05:00:00 platform=ios checkout_start=10 baseline=3.2857 pct_change=204.35 impact_score=6.71",
+        "sql": "select hr_utc, platform, checkout_start, checkout_start_baseline from anomalies where hr_utc = '2026-02-17 05:00:00' and metric = 'checkout_start' order by impact_score desc limit 1"
+      },
+      {
+        "check": "funnel_by_hour",
+        "result": "platform=ios hr_utc=2026-02-17 05:00:00 app_open=67 view_product=59 add_to_cart=23 checkout_start=10 purchase=5 users=63",
+        "sql": "select hr_utc, app_open, view_product, add_to_cart, checkout_start, purchase, users from funnel_hourly where platform = 'ios' and hr_utc = '2026-02-17 05:00:00'"
+      },
+      {
+        "check": "compare_platforms_same_hour",
+        "result": "hr_utc=2026-02-17 05:00:00 android_cnt=4 android_users=4 ios_cnt=10 ios_users=9 web_cnt=1 web_users=1",
+        "sql": "select platform, cnt, users from event_counts_hour where event_name = 'checkout_start' and hr_utc = '2026-02-17 05:00:00'"
+      },
+      {
+        "check": "received_lag_stats",
+        "result": "platform=ios event=checkout_start hr_utc=2026-02-17 05:00:00 n=10 p50_lag_sec=83 p90_lag_sec=109.8",
+        "sql": "select count(*), percentile_cont(0.5) within group (order by received_ts - event_ts) as p50, percentile_cont(0.9) within group (order by received_ts - event_ts) as p90 from raw_events where platform = 'ios' and event_name = 'checkout_start' and hr_utc = '2026-02-17 05:00:00'"
+      },
+      {
+        "check": "duplicates_check",
+        "result": "platform=ios event=checkout_start hr_utc=2026-02-17 05:00:00 cnt=10 distinct_users=9 duplicates_ratio=1.1111",
+        "sql": "select count(*) as cnt, count(distinct user_id) as distinct_users, round(count(*)::numeric / nullif(count(distinct user_id),0),4) as duplicates_ratio from raw_events where platform = 'ios' and event_name = 'checkout_start' and hr_utc = '2026-02-17 05:00:00'"
+      },
+      {
+        "check": "future_ts_count",
+        "result": "platform=ios event=checkout_start hr_utc=2026-02-17 05:00:00 future_ts_events=0",
+        "sql": "select count(*) from raw_events where platform = 'ios' and event_name = 'checkout_start' and hr_utc = '2026-02-17 05:00:00' and event_ts > received_ts + interval '5 minutes'"
+      },
+      {
+        "check": "trend_window",
+        "result": "ios checkout_start counts over window: 02:00=1 users=1; 03:00=1 users=1; 04:00=4 users=4; 05:00=10 users=9; 06:00=2 users=2; 07:00=5 users=5; 08:00=4 users=4",
+        "sql": "select hr_utc, count(*) as cnt, count(distinct user_id) as users from raw_events where platform = 'ios' and event_name = 'checkout_start' and hr_utc between '2026-02-17 02:00:00' and '2026-02-17 08:00:00' group by hr_utc order by hr_utc"
+      },
+      {
+        "check": "top_users_for_event",
+        "result": "user_id=604 cnt=2; user_id=72 cnt=1; user_id=557 cnt=1; user_id=564 cnt=1; user_id=590 cnt=1; user_id=849 cnt=1; user_id=928 cnt=1; user_id=12 cnt=1; user_id=953 cnt=1",
+        "sql": "select user_id, count(*) as cnt from raw_events where platform = 'ios' and event_name = 'checkout_start' and hr_utc = '2026-02-17 05:00:00' group by user_id order by cnt desc limit 10"
+      },
+      {
+        "check": "baseline_funnel_7d",
+        "result": "ios baseline for 05:00 avg add_to_cart=18.14 p50=19 p90=22.2 avg checkout_start=3.83 p50=5 p90=5.5 avg purchase=1.75 p50=1.5 p90=2.7",
+        "sql": "select event_name, avg(cnt) as avg_cnt, percentile_cont(0.5) within group (order by cnt) as p50_cnt, percentile_cont(0.9) within group (order by cnt) as p90_cnt from funnel_hourly_7d where platform = 'ios' and hr_of_day = 5 group by event_name"
+      },
+      {
+        "check": "sql_A_duplicates",
+        "result": "cnt=10 users=9",
+        "sql": "SELECT COUNT(*) AS cnt, COUNT(DISTINCT user_id) AS users\nFROM app.events\nWHERE platform = 'ios'\n  AND event_name = 'checkout_start'\n  AND date_trunc('hour', event_ts AT TIME ZONE 'utc') = '2026-02-17 05:00:00'::timestamp;"
+      },
+      {
+        "check": "sql_B_future_ts",
+        "result": "future_ts_events=0",
+        "sql": "SELECT COUNT(*) AS future_ts_events\nFROM app.events\nWHERE platform = 'ios'\n  AND event_name = 'checkout_start'\n  AND date_trunc('hour', event_ts AT TIME ZONE 'utc') = '2026-02-17 05:00:00'::timestamp\n  AND event_ts > received_ts + interval '5 minutes';"
+      },
+      {
+        "check": "sql_C_top_users",
+        "result": "user_id=604 cnt=2; user_id=72 cnt=1; user_id=557 cnt=1; user_id=564 cnt=1; user_id=590 cnt=1; user_id=849 cnt=1; user_id=928 cnt=1; user_id=12 cnt=1; user_id=953 cnt=1",
+        "sql": "SELECT user_id, COUNT(*) AS cnt\nFROM app.events\nWHERE platform = 'ios'\n  AND event_name = 'checkout_start'\n  AND date_trunc('hour', event_ts AT TIME ZONE 'utc') = '2026-02-17 05:00:00'::timestamp\nGROUP BY 1\nORDER BY cnt DESC\nLIMIT 10;"
+      }
+    ],
+    "next_actions": [
+      "Notify product and marketing that an iOS-specific spike in checkouts and purchases occurred at 2026-02-17 05:00 UTC and ask if any campaign, promotion, or A B test targeted iOS at that time",
+      "Ask engineering to confirm there was no iOS release or client-side change at that hour that could have altered event emission",
+      "Inspect backend payment and order logs for the same hour to validate purchases are real and orders processed correctly",
+      "Continue monitoring next 6 hours for recurrence and watch related metrics (revenue, refunds, device OS versions) for anomalies",
+      "If marketing did not run an initiative, escalate to investigations for possible unintended iOS traffic source or partner integration causing spike"
+    ]
+  },
+  "raw": "{\n  \"summary\": \"An isolated, high relative spike in checkout_start on iOS at 2026-02-17 05:00:00 UTC (10 events vs 3.83 7d average). Spike accompanied by higher purchases in the same hour, low duplicates, no future timestamp skew, and only modest ingestion lag. Top users are mostly unique.\",\n  \"classification\": \"real_business_spike\",\n  \"confidence\": \"high\",\n  \"why\": [\n    \"iOS checkout_start count was 10 versus 7d average 3.83 and baseline p50 5, a 204 percent increase versus expected\",\n    \"Cross-platform comparison shows the spike is concentrated on iOS (ios=10, android=4, web=1), pointing to a real platform-specific event\",\n    \"Duplicates ratio is near 1.11 (10 events, 9 distinct users), so duplicate logging is minimal and does not explain the magnitude\",\n    \"No future timestamp skew detected (future_ts_events=0), reducing likelihood of timestamping/ingestion artifact\",\n    \"Median receive lag ~83s and p90 ~110s is modest and insufficient to explain a 3x count increase at that hour\",\n    \"Nearby hours show much lower counts (trend: 02:00=1, 03:00=1, 04:00=4, 05:00=10, 06:00=2), indicating an isolated spike rather than a protracted ingestion issue\",\n    \"Purchase count in the same hour is 5 which is above the 7d average purchase 1.75, consistent with a real conversion increase\"\n  ],\n  \"evidence\": [\n    {\n      \"check\": \"top_anomaly_yesterday\",\n      \"result\": \"hr_utc=2026-02-17 05:00:00 platform=ios checkout_start=10 baseline=3.2857 pct_change=204.35 impact_score=6.71\",\n      \"sql\": \"select hr_utc, platform, checkout_start, checkout_start_baseline from anomalies where hr_utc = '2026-02-17 05:00:00' and metric = 'checkout_start' order by impact_score desc limit 1\"\n    },\n    {\n      \"check\": \"funnel_by_hour\",\n      \"result\": \"platform=ios hr_utc=2026-02-17 05:00:00 app_open=67 view_product=59 add_to_cart=23 checkout_start=10 purchase=5 users=63\",\n      \"sql\": \"select hr_utc, app_open, view_product, add_to_cart, checkout_start, purchase, users from funnel_hourly where platform = 'ios' and hr_utc = '2026-02-17 05:00:00'\"\n    },\n    {\n      \"check\": \"compare_platforms_same_hour\",\n      \"result\": \"hr_utc=2026-02-17 05:00:00 android_cnt=4 android_users=4 ios_cnt=10 ios_users=9 web_cnt=1 web_users=1\",\n      \"sql\": \"select platform, cnt, users from event_counts_hour where event_name = 'checkout_start' and hr_utc = '2026-02-17 05:00:00'\"\n    },\n    {\n      \"check\": \"received_lag_stats\",\n      \"result\": \"platform=ios event=checkout_start hr_utc=2026-02-17 05:00:00 n=10 p50_lag_sec=83 p90_lag_sec=109.8\",\n      \"sql\": \"select count(*), percentile_cont(0.5) within group (order by received_ts - event_ts) as p50, percentile_cont(0.9) within group (order by received_ts - event_ts) as p90 from raw_events where platform = 'ios' and event_name = 'checkout_start' and hr_utc = '2026-02-17 05:00:00'\"\n    },\n    {\n      \"check\": \"duplicates_check\",\n      \"result\": \"platform=ios event=checkout_start hr_utc=2026-02-17 05:00:00 cnt=10 distinct_users=9 duplicates_ratio=1.1111\",\n      \"sql\": \"select count(*) as cnt, count(distinct user_id) as distinct_users, round(count(*)::numeric / nullif(count(distinct user_id),0),4) as duplicates_ratio from raw_events where platform = 'ios' and event_name = 'checkout_start' and hr_utc = '2026-02-17 05:00:00'\"\n    },\n    {\n      \"check\": \"future_ts_count\",\n      \"result\": \"platform=ios event=checkout_start hr_utc=2026-02-17 05:00:00 future_ts_events=0\",\n      \"sql\": \"select count(*) from raw_events where platform = 'ios' and event_name = 'checkout_start' and hr_utc = '2026-02-17 05:00:00' and event_ts > received_ts + interval '5 minutes'\"\n    },\n    {\n      \"check\": \"trend_window\",\n      \"result\": \"ios checkout_start counts over window: 02:00=1 users=1; 03:00=1 users=1; 04:00=4 users=4; 05:00=10 users=9; 06:00=2 users=2; 07:00=5 users=5; 08:00=4 users=4\",\n      \"sql\": \"select hr_utc, count(*) as cnt, count(distinct user_id) as users from raw_events where platform = 'ios' and event_name = 'checkout_start' and hr_utc between '2026-02-17 02:00:00' and '2026-02-17 08:00:00' group by hr_utc order by hr_utc\"\n    },\n    {\n      \"check\": \"top_users_for_event\",\n      \"result\": \"user_id=604 cnt=2; user_id=72 cnt=1; user_id=557 cnt=1; user_id=564 cnt=1; user_id=590 cnt=1; user_id=849 cnt=1; user_id=928 cnt=1; user_id=12 cnt=1; user_id=953 cnt=1\",\n      \"sql\": \"select user_id, count(*) as cnt from raw_events where platform = 'ios' and event_name = 'checkout_start' and hr_utc = '2026-02-17 05:00:00' group by user_id order by cnt desc limit 10\"\n    },\n    {\n      \"check\": \"baseline_funnel_7d\",\n      \"result\": \"ios baseline for 05:00 avg add_to_cart=18.14 p50=19 p90=22.2 avg checkout_start=3.83 p50=5 p90=5.5 avg purchase=1.75 p50=1.5 p90=2.7\",\n      \"sql\": \"select event_name, avg(cnt) as avg_cnt, percentile_cont(0.5) within group (order by cnt) as p50_cnt, percentile_cont(0.9) within group (order by cnt) as p90_cnt from funnel_hourly_7d where platform = 'ios' and hr_of_day = 5 group by event_name\"\n    }\n  ],\n  \"next_actions\": [\n    \"Notify product and marketing that an iOS-specific spike in checkouts and purchases occurred at 2026-02-17 05:00 UTC and ask if any campaign, promotion, or A B test targeted iOS at that time\",\n    \"Ask engineering to confirm there was no iOS release or client-side change at that hour that could have altered event emission\",\n    \"Inspect backend payment and order logs for the same hour to validate purchases are real and orders processed correctly\",\n    \"Continue monitoring next 6 hours for recurrence and watch related metrics (revenue, refunds, device OS versions) for anomalies\",\n    \"If marketing did not run an initiative, escalate to investigations for possible unintended iOS traffic source or partner integration causing spike\"\n  ]\n}"
+}
